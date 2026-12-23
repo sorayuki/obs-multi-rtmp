@@ -46,5 +46,7 @@ Page instfiles
 Section
 SetOutPath "$INSTDIR"
 File /r "${PLUGIN_SOURCE_DIR}"
+SetOutPath "$INSTDIR\obs-multi-rtmp"
+File /r "${PLUGIN_SOURCE_DIR}\bin\64bit\*"
 SectionEnd
 

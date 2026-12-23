@@ -59,50 +59,79 @@ function Package {
 
     Remove-Item @RemoveArgs
 
+    $PluginRoot = Join-Path -Path $ProjectRoot -ChildPath "release/${Configuration}/${ProductName}"
+
+    if ( ! ( Test-Path -LiteralPath $PluginRoot -PathType Container ) ) {
+        throw "Plugin source directory does not exist: ${PluginRoot}"
+    }
+
+    $PluginRoot = (Resolve-Path -LiteralPath $PluginRoot).ProviderPath
+    $PluginBinDir = Join-Path -Path $PluginRoot -ChildPath 'bin/64bit'
+    $PluginDataDir = Join-Path -Path $PluginRoot -ChildPath 'data'
+
     Log-Group "Archiving ${ProductName}..."
-    # $CompressArgs = @{
-    #     Path = (Get-ChildItem -Path "${ProjectRoot}/release/${Configuration}" -Exclude "${OutputName}*.*")
-    #     CompressionLevel = 'Optimal'
-    #     DestinationPath = "${ProjectRoot}/release/${OutputName}.zip"
-    #     Verbose = ($Env:CI -ne $null)
-    # }
-    # Compress-Archive -Force @CompressArgs
-    
+
     if (-not ([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetType('System.IO.Compression.ZipFile', $false) })) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
     }
-    $zipf = New-Object System.IO.Compression.ZipArchive -ArgumentList ([System.IO.File]::OpenWrite("${ProjectRoot}/release/${OutputName}.zip"), [System.IO.Compression.ZipArchiveMode]::Create)
-    function AddDirectory{
-        param( [string] $DestDir, [string] $SourceDir )
-        Log-Information "Adding directory: ${SourceDir} to ${DestDir}"
-        $Entries = Get-ChildItem -Path $SourceDir -Recurse
-        foreach( $Entry in $Entries ) {
-            $RelativePath = $Entry.FullName.Substring($SourceDir.Length).TrimStart('\') -replace '\\', '/'
-            $ZipEntryPath = "$DestDir/${RelativePath}"
-            if ( $Entry.PSIsContainer -eq $false ) {
-                Log-Information "Adding file entry: ${ZipEntryPath}"
-                $stream = $zipf.CreateEntry($ZipEntryPath, [System.IO.Compression.CompressionLevel]::Optimal)
-                $fileStream = [System.IO.File]::OpenRead($Entry.FullName)
-                $entryStream = $stream.Open()
+
+    function Add-ZipDirectory {
+        param(
+            [Parameter(Mandatory = $true)]
+            [System.IO.Compression.ZipArchive] $Archive,
+            [Parameter(Mandatory = $true)]
+            [string] $DestDir,
+            [Parameter(Mandatory = $true)]
+            [string] $SourceDir
+        )
+        $ResolvedSourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+        Log-Information "Adding directory: ${ResolvedSourceDir} to ${DestDir}"
+        $Entries = Get-ChildItem -LiteralPath $ResolvedSourceDir -Recurse -File
+        foreach ( $Entry in $Entries ) {
+            $RelativePath = $Entry.FullName.Substring($ResolvedSourceDir.Length).TrimStart('\') -replace '\\', '/'
+            $ZipEntryPath = "${DestDir}/${RelativePath}"
+            Log-Information "Adding file entry: ${ZipEntryPath}"
+            $entryItem = $Archive.CreateEntry($ZipEntryPath, [System.IO.Compression.CompressionLevel]::Optimal)
+            $fileStream = [System.IO.File]::OpenRead($Entry.FullName)
+            $entryStream = $entryItem.Open()
+            try {
                 $fileStream.CopyTo($entryStream)
+            }
+            finally {
                 $entryStream.Close()
                 $fileStream.Close()
             }
         }
     }
-    AddDirectory "obs-plugins/64bit" "${ProjectRoot}/release/${Configuration}/${ProductName}/bin/64bit"
-    AddDirectory "data/obs-plugins/${ProductName}" "${ProjectRoot}/release/${Configuration}/${ProductName}/data"
-    $zipf.Dispose()
+
+    function New-PortableZip {
+        param(
+            [Parameter(Mandatory = $true)]
+            [string] $ZipPath,
+            [Parameter(Mandatory = $true)]
+            [string] $BinDestDir,
+            [Parameter(Mandatory = $true)]
+            [string] $DataDestDir
+        )
+        Log-Information "Creating archive: ${ZipPath}"
+        $zipStream = [System.IO.File]::Create($ZipPath)
+        $zipf = New-Object System.IO.Compression.ZipArchive -ArgumentList ($zipStream, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            Add-ZipDirectory -Archive $zipf -DestDir $BinDestDir -SourceDir $PluginBinDir
+            Add-ZipDirectory -Archive $zipf -DestDir $DataDestDir -SourceDir $PluginDataDir
+        }
+        finally {
+            $zipf.Dispose()
+            $zipStream.Dispose()
+        }
+    }
+
+    New-PortableZip -ZipPath "${ProjectRoot}/release/${OutputName}-obs32.zip" -BinDestDir "obs-plugins/64bit" -DataDestDir "data/obs-plugins/${ProductName}"
+    New-PortableZip -ZipPath "${ProjectRoot}/release/${OutputName}-obs33.zip" -BinDestDir "plugins/${ProductName}" -DataDestDir "plugins/${ProductName}/data"
     Log-Group
 
     $NsiFile = "${ProjectRoot}/installer.nsi"
-    $InstallerSource = Join-Path -Path $ProjectRoot -ChildPath "release/${Configuration}/${ProductName}"
-
-    if ( ! ( Test-Path -LiteralPath $InstallerSource -PathType Container ) ) {
-        throw "Installer source directory does not exist: ${InstallerSource}"
-    }
-
-    $InstallerSource = (Resolve-Path -LiteralPath $InstallerSource).ProviderPath
+    $InstallerSource = $PluginRoot
 
     Log-Information 'Creating NSIS installer...'
 
